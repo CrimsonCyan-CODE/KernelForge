@@ -1520,13 +1520,15 @@ async function bootInBrowser(isoBlob) {
   wrap.hidden = false; screen.innerHTML = "";
   // Prefer files you host yourself in a v86/ folder (libv86.js, v86.wasm, seabios.bin, vgabios.bin).
   // If they are not there, fall back to copy.sh.
-  let local = false;
-  try { local = (await fetch("v86/libv86.js", {method: "HEAD"})).ok; } catch (e) {}
+  let local = false, dir = "";
+  for (const d of ["v86/", ""]) {            // a v86/ folder first, then the same folder as this page
+    try { if ((await fetch(d + "libv86.js", {method: "HEAD"})).ok) { local = true; dir = d; break; } } catch (e) {}
+  }
   const V = local
-    ? {js: "v86/libv86.js", wasm: "v86/v86.wasm", bios: "v86/seabios.bin", vga: "v86/vgabios.bin"}
+    ? {js: dir + "libv86.js", wasm: dir + "v86.wasm", bios: dir + "seabios.bin", vga: dir + "vgabios.bin"}
     : {js: "https://copy.sh/v86/build/libv86.js", wasm: "https://copy.sh/v86/build/v86.wasm", bios: "https://copy.sh/v86/bios/seabios.bin", vga: "https://copy.sh/v86/bios/vgabios.bin"};
-  log(local ? "v86: using your local v86/ files." : "v86: v86/ folder not found, loading from copy.sh.", local ? "ok" : "warn");
-  if (!window.V86Starter) {
+  log(local ? "v86: using your own v86 files (" + (dir || "same folder") + ")." : "v86: v86/ folder not found, loading from copy.sh.", local ? "ok" : "warn");
+  if (!(window.V86 || window.V86Starter)) {
     await new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = V.js;
@@ -1534,11 +1536,12 @@ async function bootInBrowser(isoBlob) {
       document.head.appendChild(script);
     });
   }
-  if (!window.V86Starter) throw new Error("v86 did not initialize");
+  const V86Ctor = window.V86 || window.V86Starter;  // newer releases export V86, older ones V86Starter
+  if (!V86Ctor) throw new Error("v86 did not initialize");
   const isoUrl = URL.createObjectURL(isoBlob);
   const biosUrl = V.bios;
   const vgaUrl = V.vga;
-  emulator = new V86Starter({
+  emulator = new V86Ctor({
     wasm_path: V.wasm,
     memory_size: 128 * 1024 * 1024,
     vga_memory_size: 8 * 1024 * 1024,
