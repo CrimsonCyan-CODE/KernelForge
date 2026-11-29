@@ -8,7 +8,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KernelForge: write a kernel in C, download a bootable ISO</title>
+<title>KernelForge 2.0.2: C kernel builder</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css">
@@ -36,23 +36,52 @@ small{color:var(--dim);line-height:1.4}
 #log{flex:1;min-height:120px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;font:12px/1.5 "JetBrains Mono",monospace;white-space:pre-wrap}
 .ok{color:var(--accent)}.warn{color:var(--warn)}.bad{color:var(--bad)}
 a#dl{display:none;text-align:center;background:var(--accent);color:#06241b;font-weight:700;padding:10px;border-radius:6px;text-decoration:none}
-a#dl:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+a#dl:focus-visible,a#elf-dl:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+a#elf-dl{display:none;text-align:center;background:transparent;color:var(--text);border:1px solid var(--line);font-weight:700;padding:10px;border-radius:6px;text-decoration:none}
+.toolrow{display:flex;gap:8px}.toolrow>*{flex:1}
+select{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px}
+#emulator-wrap{border:1px solid var(--line);border-radius:6px;padding:8px}
+#emulator-screen{min-height:200px;overflow:auto;background:#000}
+#emulator-screen canvas{max-width:100%;height:auto}
 @media(max-width:800px){main{grid-template-columns:1fr;grid-template-rows:1fr auto}aside{border-left:0;border-top:1px solid var(--line)}}
 </style>
 </head>
 <body>
 <header>
   <h1>KernelForge</h1>
-  <p>Write your kernel in C. Get a bootable ISO. Everything runs in your browser.</p>
+  <p>Write a 32-bit x86 kernel in C. Build an ISO, manage projects, and try it in-browser.</p>
 </header>
 <main>
   <div id="editor"></div>
   <aside>
     <button id="build" title="Ctrl+Enter">Build ISO</button>
+    <div class="toolrow">
+      <button class="alt small" id="save-project">Save project</button>
+      <button class="alt small" id="load-project">Export project</button>
+      <button class="alt small" id="share-project">Share link</button>
+    </div>
+    <label class="btn">Add project files (.c / .h)<input type="file" id="project-files" class="sr" multiple accept=".c,.h,.hpp,.txt"></label>
+    <select id="file-select" aria-label="Current source file"></select>
+    <select id="example-select" aria-label="Example project">
+      <option value="">Load an example…</option>
+      <option value="hello">Hello kernel</option>
+      <option value="display">Display test (text mode)</option>
+      <option value="graphics">Graphics test (mode 13h)</option>
+      <option value="mouse">Mouse test (PS/2, polled)</option>
+      <option value="interrupts">Interrupts: IDT, timer, keyboard</option>
+      <option value="diskread">Disk test: scan + read</option>
+      <option value="diskwrite">Disk test: write + delete</option>
+    </select>
     <div id="note"><span id="note-text"></span><button class="alt small" id="note-clear">Use editor code</button></div>
     <label class="btn">Use my own kernel.elf instead<input type="file" id="elf" class="sr"></label>
     <label class="btn">Pick the Limine files (optional)<input type="file" id="limine" class="sr" multiple></label>
     <a id="dl" download="myos.iso">Download myos.iso</a>
+    <a id="elf-dl" download="kernel.elf">Download kernel.elf</a>
+    <button class="alt" id="boot-browser" disabled>Boot in browser (v86)</button>
+    <div id="emulator-wrap" hidden>
+      <div class="toolrow"><strong>Browser emulator</strong><button class="alt small" id="stop-emulator">Stop</button></div>
+      <div id="emulator-screen"></div>
+    </div>
     <div id="log" role="log" aria-live="polite"></div>
     <small>Test the ISO in QEMU, VirtualBox, or VMware (BIOS mode). It boots with the Limine bootloader. The Limine files are read from a <code>limine/</code> folder next to this page, or pick them by hand with the button above.</small>
   </aside>
@@ -317,7 +346,7 @@ function compile(source, opts) {
   }
   // built-in functions (inline machine code)
   for (const [name, ret, params] of [['outb', T_VOID, [T_USHORT, T_UCHAR]], ['outw', T_VOID, [T_USHORT, T_USHORT]], ['outl', T_VOID, [T_USHORT, T_UINT]],
-    ['inb', T_UCHAR, [T_USHORT]], ['inw', T_USHORT, [T_USHORT]], ['inl', T_UINT, [T_USHORT]], ['__lidt', T_VOID, [ptrTo(T_VOID)]], ['__lgdt', T_VOID, [ptrTo(T_VOID)]]]) {
+    ['inb', T_UCHAR, [T_USHORT]], ['inw', T_USHORT, [T_USHORT]], ['inl', T_UINT, [T_USHORT]], ['__lidt', T_VOID, [ptrTo(T_VOID)]], ['__lgdt', T_VOID, [ptrTo(T_VOID)]], ['__cs', T_UINT, []]]) {
     const ty = { k: 'func', size: 1, align: 1, ret, params: params.map(t => ({ name: 'x', ty: t })), variadic: false, noproto: false };
     declareFunc(name, ty).g.intrinsic = name;
   }
@@ -434,7 +463,7 @@ function compile(source, opts) {
         if (n === 'section' && args[0] && args[0].t === 'str') into.section = String.fromCharCode(...args[0].v);
         else if (n === 'aligned' && args[0] && args[0].t === 'num') into.aligned = args[0].v;
         else if (n === 'packed') into.packed = true;
-        else if (n === 'interrupt') fail(peek().line, "__attribute__((interrupt)) is not supported: interrupt handlers need an 'iret' that this compiler can't generate yet");
+        else if (n === 'interrupt') into.interrupt = true;
         if (!accept(',')) break;
       }
       expect(')'); expect(')');
@@ -899,11 +928,14 @@ function compile(source, opts) {
   function fnLabel(name) { if (!curFn.named.has(name)) curFn.named.set(name, newLabelP()); return curFn.named.get(name); }
 
   /* ---------- top level ---------- */
-  function defineFunction(name, fty, line) {
+  function defineFunction(name, fty, line, attrs) {
+    attrs = attrs || {};
+    if (attrs.interrupt && fty.params.length !== 0)
+      fail(line, "this first interrupt-handler ABI supports no-argument handlers only (declare: void handler(void) __attribute__((interrupt));");
     const sym = declareFunc(name, fty), g = sym.g;
     if (g.defined) fail(line, "function '" + name + "' is defined twice");
     g.defined = true; g.ty = fty; g.intrinsic = null;
-    curFn = { g, frame: 0, ret: fty.ret, labels: [], named: new Map(), switches: [] };
+    curFn = { g, frame: 0, ret: fty.ret, interrupt: !!(attrs.interrupt || g.interrupt), labels: [], named: new Map(), switches: [] };
     pushScope();
     fty.params.forEach((p, i) => { if (!p.name) fail(line, 'every parameter of a function definition needs a name'); scopes[scopes.length - 1].set(p.name, { kind: 'local', off: 8 + 4 * i, ty: p.ty }); });
     expect('{');
@@ -923,8 +955,8 @@ function compile(source, opts) {
       if (!d.name) fail(line, 'this declaration needs a name');
       if (sp.storage === 'typedef') scopes[0].set(d.name, { kind: 'typedef', ty: d.ty });
       else if (d.ty.k === 'func') {
-        if (isP('{')) { defineFunction(d.name, d.ty, line); return; }
-        declareFunc(d.name, d.ty);
+        if (isP('{')) { defineFunction(d.name, d.ty, line, attrs); return; }
+        { const ds = declareFunc(d.name, d.ty); if (attrs.interrupt) ds.g.interrupt = true; } // remember: a later definition is a handler too
       } else {
         let s = scopes[0].get(d.name), g;
         if (s && s.kind === 'var' && s.g && !s.g.isFunc) g = s.g;
@@ -1015,6 +1047,7 @@ function compile(source, opts) {
       if (name === 'inb') emit(0xEC, 0x0F, 0xB6, 0xC0); else if (name === 'inw') emit(0x66, 0xED, 0x0F, 0xB7, 0xC0); else emit(0xED);
     } else if (name === '__lidt') { gen(a[0]); emit(0x0F, 0x01, 0x18); }
     else if (name === '__lgdt') { gen(a[0]); emit(0x0F, 0x01, 0x10); }
+    else if (name === '__cs') emit(0x8C, 0xC8, 0x0F, 0xB7, 0xC0); // mov eax, cs; movzx eax, ax
   }
   function genCall(n) {
     const f = n.fn;
@@ -1121,9 +1154,12 @@ function compile(source, opts) {
     while (code.length % 16) emit(0xCC);
     fn.g.off = code.length;
     fn.retLabel = newLabel();
+    if (fn.interrupt) emit(0x60, 0xFC); // pushad; cld (save every register the handler may clobber)
     emit(0x55, 0x89, 0xE5, 0x81, 0xEC); const frameAt = code.length; emit32(0);
     genStmt(body);
-    place(fn.retLabel); emit(0xC9, 0xC3);
+    place(fn.retLabel);
+    if (fn.interrupt) emit(0xC9, 0x61, 0xCF); // leave; popad; iret (restore registers for the interrupted code)
+    else emit(0xC9, 0xC3);
     const fs = align(fn.frame, 4); code[frameAt] = fs & 255; code[frameAt + 1] = (fs >> 8) & 255; code[frameAt + 2] = (fs >> 16) & 255; code[frameAt + 3] = (fs >>> 24) & 255;
     for (const j of jumps) {
       const t = labels[j.l]; if (t < 0) fail(0, "a 'goto' label in function '" + fn.g.name + "' is never defined");
@@ -1196,8 +1232,9 @@ if (typeof window !== 'undefined') window.compilerPlugin = async (src) => compil
 const STARTER = `// Your kernel. Edit it, then press Build ISO (Ctrl+Enter).
 //
 // The compiler adds the Multiboot header and a stack, then calls kmain().
-// Built in: outb/outw/outl, inb/inw/inl, __lidt, __lgdt.
-// Inline asm is limited to simple instructions like  __asm__ volatile ("hlt");
+// Built in: outb/outw/outl, inb/inw/inl, __lidt, __lgdt, __cs (current code segment selector).
+// Interrupt handlers: void timer_irq(void) __attribute__((interrupt)); (no parameters / no CPU error-code frame).
+// Inline asm currently accepts a limited list of standalone instructions, e.g. __asm__ volatile ("hlt");
 
 static void print(const char *s, int row) {
     volatile unsigned short *vga = (volatile unsigned short *)0xB8000;
@@ -1216,6 +1253,135 @@ const cm = CodeMirror(document.getElementById("editor"), {
   lineNumbers: true, indentUnit: 4, tabSize: 4, indentWithTabs: false,
   extraKeys: { "Ctrl-Enter": () => btn.click(), "Cmd-Enter": () => btn.click() }
 });
+
+
+/* ---------- multi-file projects, local saving, examples and sharing ---------- */
+const projectFiles = Object.create(null);
+let currentFile = "main.c";
+projectFiles[currentFile] = STARTER;
+const fileSelect = document.getElementById("file-select");
+const projectInput = document.getElementById("project-files");
+const elfDownload = document.getElementById("elf-dl");
+const bootButton = document.getElementById("boot-browser");
+let lastKernel = null, lastIsoUrl = null, emulator = null;
+
+function safeProjectName(name) {
+  const clean = String(name || "").replace(/\\/g, "/").split("/").pop().replace(/[^A-Za-z0-9_.-]/g, "_");
+  if (!clean || clean === "." || clean === "..") throw new Error("Invalid project filename");
+  return clean;
+}
+function syncCurrentFile() { projectFiles[currentFile] = cm.getValue(); }
+function refreshFileSelect() {
+  fileSelect.innerHTML = "";
+  Object.keys(projectFiles).sort((a,b) => a.localeCompare(b)).forEach(name => {
+    const o = document.createElement("option"); o.value = name; o.textContent = name; fileSelect.appendChild(o);
+  });
+  fileSelect.value = currentFile;
+}
+fileSelect.onchange = () => {
+  syncCurrentFile(); currentFile = fileSelect.value;
+  cm.setValue(projectFiles[currentFile] || "");
+};
+projectInput.onchange = async e => {
+  syncCurrentFile();
+  for (const f of e.target.files) {
+    try {
+      const name = safeProjectName(f.name);
+      if (!/\.(c|h|hpp|txt)$/i.test(name)) { log("Skipped unsupported file: " + name, "warn"); continue; }
+      projectFiles[name] = await f.text();
+      log("Added " + name, "ok");
+    } catch (err) { log(err.message, "bad"); }
+  }
+  if (!projectFiles[currentFile]) currentFile = Object.keys(projectFiles).find(n => /\.c$/i.test(n)) || Object.keys(projectFiles)[0];
+  refreshFileSelect(); cm.setValue(projectFiles[currentFile] || "");
+  projectInput.value = "";
+};
+function projectSnapshot() { syncCurrentFile(); return {format:"kernelforge-project",version:1,entry:currentFile,files:projectFiles}; }
+function loadProjectObject(obj) {
+  if (!obj || obj.format !== "kernelforge-project" || !obj.files || typeof obj.files !== "object") throw new Error("Not a KernelForge project file");
+  for (const [name, value] of Object.entries(obj.files)) {
+    const clean = safeProjectName(name);
+    if (typeof value !== "string") throw new Error("Invalid source in " + clean);
+    projectFiles[clean] = value;
+  }
+  currentFile = projectFiles[obj.entry] !== undefined ? obj.entry : Object.keys(projectFiles)[0];
+  refreshFileSelect(); cm.setValue(projectFiles[currentFile] || "");
+}
+document.getElementById("save-project").onclick = () => {
+  try {
+    localStorage.setItem("kernelforge-project-v1", JSON.stringify(projectSnapshot()));
+    log("Project saved in this browser on this device.", "ok");
+  } catch (e) { log("Could not save project locally: " + e.message, "bad"); }
+};
+document.getElementById("load-project").onclick = () => {
+  try {
+    const blob = new Blob([JSON.stringify(projectSnapshot(), null, 2)], {type:"application/json"});
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "kernelforge-project.json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    log("Exported project JSON.", "ok");
+  } catch (e) { log("Export failed: " + e.message, "bad"); }
+};
+document.getElementById("share-project").onclick = async () => {
+  try {
+    const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(projectSnapshot()))));
+    const url = location.href.split("#")[0] + "#project=" + encoded;
+    if (url.length > 18000) { log("Project is too large for a reliable share URL. Export the project JSON instead.", "warn"); return; }
+    if (navigator.clipboard && location.protocol !== "file:") await navigator.clipboard.writeText(url);
+    else { const ta = document.createElement("textarea"); ta.value = url; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+    log("Share link copied. Anyone with it can load this project.", "ok");
+  } catch (e) { log("Could not create share link: " + e.message, "bad"); }
+};
+function expandProjectIncludes(entryName) {
+  const active = new Set(), included = new Set();
+  function expand(name, depth) {
+    if (depth > 32) throw new Error("Include nesting is too deep");
+    if (active.has(name)) throw new Error("Circular #include detected: " + name);
+    if (!(name in projectFiles)) throw new Error("Missing project include: " + name);
+    active.add(name);
+    const source = projectFiles[name].replace(/\r\n?/g,"\n");
+    const output = source.split("\n").map(line => {
+      const m = /^\s*#\s*include\s*"([^"]+)"\s*$/.exec(line);
+      if (!m) {
+        if (/^\s*#\s*include\s*</.test(line)) throw new Error("System #include is not available; add a local .h file to the project");
+        return line;
+      }
+      const target = safeProjectName(m[1]);
+      included.add(target);
+      return expand(target, depth + 1);
+    }).join("\n");
+    active.delete(name);
+    return output;
+  }
+  const entry = expand(entryName, 0);
+  const extraC = Object.keys(projectFiles).filter(n => /\.c$/i.test(n) && n !== entryName);
+  return entry + "\n" + extraC.map(n => expand(n,0)).join("\n");
+}
+const EXAMPLES = {
+  hello: {"main.c": STARTER},
+  display: {"main.c": "// DISPLAY TEST: VGA text mode.\n// You should see: a title, 16 colored blocks, and \"DISPLAY OK\" in green.\n// If the screen stays black or shows garbage, text mode is not working.\n\nstatic volatile unsigned short *vga = (volatile unsigned short *)0xB8000;\n\nstatic void put(int col, int row, char c, int color) {\n    vga[row * 80 + col] = (unsigned short)((color << 8) | (unsigned char)c);\n}\n\nstatic void print(int col, int row, const char *s, int color) {\n    for (int i = 0; s[i]; i++) put(col + i, row, s[i], color);\n}\n\nstatic void clear(void) {\n    for (int i = 0; i < 80 * 25; i++) vga[i] = 0x0720;\n}\n\nstatic void set_cursor(int col, int row) {\n    int pos = row * 80 + col;\n    outb(0x3D4, 0x0F); outb(0x3D5, pos & 0xFF);\n    outb(0x3D4, 0x0E); outb(0x3D5, (pos >> 8) & 0xFF);\n}\n\nvoid kmain(void) {\n    clear();\n    print(2, 1, \"KernelForge display test\", 0x0F);\n\n    // 16 colors: foreground 0..15 on a black background\n    for (int c = 0; c < 16; c++) {\n        print(2 + c * 4, 3, \"Ab\", c == 0 ? 0x08 : c);\n        put(2 + c * 4, 4, ' ', c << 4);   // background block\n        put(3 + c * 4, 4, ' ', c << 4);\n    }\n\n    // Box drawing characters (code page 437)\n    for (int i = 0; i < 20; i++) { put(2 + i, 6, 0xC4, 0x0E); put(2 + i, 8, 0xC4, 0x0E); }\n    put(1, 7, 0xB3, 0x0E); put(22, 7, 0xB3, 0x0E);\n    print(3, 7, \"box characters\", 0x0B);\n\n    print(2, 10, \"DISPLAY OK\", 0x0A);\n    set_cursor(2, 12);\n\n    for (;;) __asm__ volatile (\"hlt\");\n}\n"},
+  graphics: {"main.c": "// GRAPHICS TEST: VGA mode 13h (320x200, 256 colors), set directly through VGA ports.\n// No BIOS and no bootloader support needed, only outb/inb.\n// You should see: white border, 8 color bars, a 256-color gradient strip,\n// two diagonal lines, and a square bouncing around the lower area.\n// If the screen stays text/garbled, the mode switch failed on this machine.\n// (There is no way back to text mode in this test; reboot to leave it.)\n\n#define W 320\n#define H 200\n\nstatic volatile unsigned char *fb = (volatile unsigned char *)0xA0000;\n\nstatic const unsigned char seq[5]  = {0x03, 0x01, 0x0F, 0x00, 0x0E};\nstatic const unsigned char crtc[25] = {\n    0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0x41, 0x00, 0x00, 0x00,\n    0x00, 0x00, 0x00, 0x9C, 0x0E, 0x8F, 0x28, 0x40, 0x96, 0xB9, 0xA3, 0xFF};\nstatic const unsigned char gc[9]   = {0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF};\nstatic const unsigned char ac[21]  = {\n    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C,\n    0x0D, 0x0E, 0x0F, 0x41, 0x00, 0x0F, 0x00, 0x00};\n\nstatic void set_mode13h(void) {\n    outb(0x3C2, 0x63);                                   // misc output\n    for (int i = 0; i < 5; i++) { outb(0x3C4, i); outb(0x3C5, seq[i]); }\n    outb(0x3D4, 0x03); outb(0x3D5, inb(0x3D5) | 0x80);   // unlock CRTC registers 0-7\n    outb(0x3D4, 0x11); outb(0x3D5, inb(0x3D5) & 0x7F);\n    for (int i = 0; i < 25; i++) {\n        int v = crtc[i];\n        if (i == 3) v |= 0x80;\n        if (i == 17) v &= 0x7F;\n        outb(0x3D4, i); outb(0x3D5, v);\n    }\n    for (int i = 0; i < 9; i++) { outb(0x3CE, i); outb(0x3CF, gc[i]); }\n    inb(0x3DA);                                          // reset attribute flip-flop\n    for (int i = 0; i < 21; i++) { outb(0x3C0, i); outb(0x3C0, ac[i]); }\n    inb(0x3DA);\n    outb(0x3C0, 0x20);                                   // turn the display back on\n}\n\n// 256-color palette: 3 bits red, 3 bits green, 2 bits blue (index 255 = white)\nstatic void set_palette(void) {\n    outb(0x3C8, 0);\n    for (int i = 0; i < 256; i++) {\n        outb(0x3C9, ((i >> 5) & 7) * 9);\n        outb(0x3C9, ((i >> 2) & 7) * 9);\n        outb(0x3C9, (i & 3) * 21);\n    }\n}\n\nstatic void pixel(int x, int y, int c) {\n    if (x >= 0 && x < W && y >= 0 && y < H) fb[y * W + x] = c;\n}\nstatic void rect(int x, int y, int w, int h, int c) {\n    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) pixel(x + i, y + j, c);\n}\nstatic void line(int x0, int y0, int x1, int y1, int c) {\n    int dx = x1 > x0 ? x1 - x0 : x0 - x1;\n    int dy = y1 > y0 ? y0 - y1 : y1 - y0;                // negative height\n    int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;\n    int err = dx + dy;\n    for (;;) {\n        pixel(x0, y0, c);\n        if (x0 == x1 && y0 == y1) break;\n        int e2 = 2 * err;\n        if (e2 >= dy) { err += dy; x0 += sx; }\n        if (e2 <= dx) { err += dx; y0 += sy; }\n    }\n}\nstatic void vsync(void) {\n    while (inb(0x3DA) & 8) {}\n    while (!(inb(0x3DA) & 8)) {}\n}\n\nvoid kmain(void) {\n    set_mode13h();\n    set_palette();\n    rect(0, 0, W, H, 0);\n\n    rect(0, 0, W, 2, 255); rect(0, H - 2, W, 2, 255);    // white border\n    rect(0, 0, 2, H, 255); rect(W - 2, 0, 2, H, 255);\n\n    // 8 color bars: red, green, blue, yellow, cyan, magenta, white, grey\n    static const unsigned char bars[8] = {0xE0, 0x1C, 0x03, 0xFC, 0x1F, 0xE3, 0xFF, 0x92};\n    for (int i = 0; i < 8; i++) rect(10 + i * 37, 10, 35, 40, bars[i]);\n\n    // every one of the 256 palette entries as a 1-pixel-wide strip\n    for (int i = 0; i < 256; i++) rect(32 + i, 60, 1, 24, i);\n\n    line(4, 4, 315, 195, 0xFC);\n    line(4, 195, 315, 4, 0x1C);\n\n    int x = 100, y = 120, dx = 2, dy = 1;\n    for (;;) {\n        vsync();\n        rect(x, y, 16, 16, 0);                           // erase\n        x += dx; y += dy;\n        if (x < 4 || x > W - 20) dx = -dx;\n        if (y < 100 || y > H - 20) dy = -dy;\n        rect(x, y, 16, 16, 0xFF);                        // draw\n    }\n}\n"},
+  mouse: {"main.c": "// MOUSE TEST: PS/2 mouse, polled (no interrupts needed).\n// Move the mouse. The numbers change and a cursor block moves.\n// \"MOUSE OK\" appears after the first mouse packet arrives.\n// Note: in QEMU/VirtualBox click inside the window first so it captures the mouse.\n\nstatic volatile unsigned short *vga = (volatile unsigned short *)0xB8000;\n\nstatic void put(int col, int row, char c, int color) {\n    vga[row * 80 + col] = (unsigned short)((color << 8) | (unsigned char)c);\n}\nstatic void print(int col, int row, const char *s, int color) {\n    for (int i = 0; s[i]; i++) put(col + i, row, s[i], color);\n}\nstatic void clear(void) { for (int i = 0; i < 80 * 25; i++) vga[i] = 0x0720; }\n\nstatic void print_int(int col, int row, int v, int color) {\n    char buf[12]; int n = 0, neg = 0;\n    if (v < 0) { neg = 1; v = -v; }\n    if (v == 0) buf[n++] = '0';\n    while (v > 0) { buf[n++] = '0' + v % 10; v /= 10; }\n    if (neg) buf[n++] = '-';\n    for (int i = 0; i < 8; i++) put(col + i, row, ' ', color);   // erase old digits\n    for (int i = 0; i < n; i++) put(col + i, row, buf[n - 1 - i], color);\n}\n\n// ---- PS/2 controller helpers (with timeouts so we never hang) ----\nstatic int wait_write(void) {           // wait until we may send a byte\n    for (int i = 0; i < 100000; i++) if (!(inb(0x64) & 2)) return 1;\n    return 0;\n}\nstatic int wait_read(void) {            // wait until a byte is ready\n    for (int i = 0; i < 100000; i++) if (inb(0x64) & 1) return 1;\n    return 0;\n}\nstatic int mouse_cmd(int cmd) {         // send a command to the mouse, expect ACK (0xFA)\n    if (!wait_write()) return 0;\n    outb(0x64, 0xD4);                   // \"next byte goes to the mouse\"\n    if (!wait_write()) return 0;\n    outb(0x60, cmd);\n    if (!wait_read()) return 0;\n    return inb(0x60) == 0xFA;\n}\n\nvoid kmain(void) {\n    clear();\n    print(2, 1, \"KernelForge mouse test\", 0x0F);\n\n    // flush any old bytes\n    while (inb(0x64) & 1) inb(0x60);\n\n    // enable the mouse port and its IRQ bit in the controller\n    wait_write(); outb(0x64, 0xA8);\n    wait_write(); outb(0x64, 0x20);\n    wait_read();\n    int status = inb(0x60);\n    status = (status | 2) & ~0x20;\n    wait_write(); outb(0x64, 0x60);\n    wait_write(); outb(0x60, status);\n\n    int ok1 = mouse_cmd(0xF6);          // defaults\n    int ok2 = mouse_cmd(0xF4);          // start sending data\n    if (!ok1 || !ok2) {\n        print(2, 3, \"MOUSE INIT FAILED (no ACK from mouse)\", 0x0C);\n        print(2, 4, ok1 ? \"defaults: ok\" : \"defaults: no reply\", 0x07);\n        print(2, 5, ok2 ? \"enable: ok\" : \"enable: no reply\", 0x07);\n        for (;;) __asm__ volatile (\"hlt\");\n    }\n    print(2, 3, \"Mouse init ok. Move the mouse...\", 0x0A);\n\n    print(2, 5, \"x:\", 0x07); print(2, 6, \"y:\", 0x07);\n    print(2, 7, \"buttons:\", 0x07); print(2, 8, \"packets:\", 0x07);\n\n    int x = 40, y = 15, packets = 0, idx = 0;\n    int b0 = 0, b1 = 0, b2 = 0;\n    int cx = 40, cy = 15;\n\n    for (;;) {\n        int st = inb(0x64);\n        if (!(st & 1)) continue;\n        int data = inb(0x60);\n        if (!(st & 0x20)) continue;     // byte came from the keyboard, ignore\n\n        if (idx == 0 && !(data & 8)) continue;   // out of sync: byte 0 always has bit 3 set\n        if (idx == 0) b0 = data;\n        else if (idx == 1) b1 = data;\n        else b2 = data;\n        idx++;\n        if (idx < 3) continue;\n        idx = 0;\n\n        int dx = b1 - ((b0 << 4) & 0x100);       // sign-extend using the flag bits\n        int dy = b2 - ((b0 << 3) & 0x100);\n        x += dx; y -= dy;\n        packets++;\n\n        put(cx, cy, ' ', 0x07);                  // erase old cursor\n        cx += dx / 4; cy -= dy / 4;\n        if (cx < 0) cx = 0; if (cx > 79) cx = 79;\n        if (cy < 10) cy = 10; if (cy > 24) cy = 24;\n        put(cx, cy, 0xDB, 0x0F);\n\n        print_int(12, 5, x, 0x0B);\n        print_int(12, 6, y, 0x0B);\n        print(12, 7, (b0 & 1) ? \"LEFT \" : \"     \", 0x0E);\n        print(18, 7, (b0 & 2) ? \"RIGHT\" : \"     \", 0x0E);\n        print_int(12, 8, packets, 0x0B);\n        print(2, 3, \"MOUSE OK                        \", 0x0A);\n    }\n}\n"},
+  diskread: {"main.c": "// DISK TEST: ATA PIO. Scans all four IDE slots and reads sector 0 of each hard disk.\n// A CD-ROM shows as \"ATAPI\" (that is your boot ISO, expected). A real disk shows its model,\n// size and the first bytes of sector 0.\n//\n// To get a disk to test with, attach one:\n//   QEMU:        qemu-system-i386 -cdrom myos.iso -hda disk.img\n//                (make disk.img with: qemu-img create -f raw disk.img 16M)\n//   VirtualBox:  add a virtual hard disk on the IDE controller.\n// Without a disk it will say \"no disk found\", which is a correct result, not a bug.\n\nstatic volatile unsigned short *vga = (volatile unsigned short *)0xB8000;\nstatic int row = 1;\n\nstatic void put(int col, int r, char c, int color) {\n    vga[r * 80 + col] = (unsigned short)((color << 8) | (unsigned char)c);\n}\nstatic void print_at(int col, int r, const char *s, int color) {\n    for (int i = 0; s[i]; i++) put(col + i, r, s[i], color);\n}\nstatic void clear(void) { for (int i = 0; i < 80 * 25; i++) vga[i] = 0x0720; }\n\nstatic const char hexd[] = \"0123456789ABCDEF\";\nstatic void print_hex_byte(int col, int r, int b, int color) {\n    put(col, r, hexd[(b >> 4) & 15], color);\n    put(col + 1, r, hexd[b & 15], color);\n}\n\nstatic unsigned short ident[256];\nstatic unsigned short sector[256];\n\nstatic void io_delay(int base) { for (int i = 0; i < 4; i++) inb(base + 7); }\n\n// wait for BSY to clear; returns the final status, or 0xFF on timeout\nstatic int wait_ready(int base) {\n    for (int i = 0; i < 1000000; i++) {\n        int s = inb(base + 7);\n        if (!(s & 0x80)) return s;\n    }\n    return 0xFF;\n}\n\nstatic int wait_drq(int base) {         // 1 = data ready, 0 = error/timeout\n    for (int i = 0; i < 1000000; i++) {\n        int s = inb(base + 7);\n        if (s & 0x01) return 0;         // ERR\n        if (s & 0x20) return 0;         // device fault\n        if (!(s & 0x80) && (s & 0x08)) return 1;\n    }\n    return 0;\n}\n\nstatic void check_slot(int base, int drive, const char *name) {\n    int color = 0x07;\n    print_at(2, row, name, 0x0F);\n\n    outb(base + 6, 0xA0 | (drive << 4));\n    io_delay(base);\n    outb(base + 2, 0); outb(base + 3, 0); outb(base + 4, 0); outb(base + 5, 0);\n    outb(base + 7, 0xEC);               // IDENTIFY\n    io_delay(base);\n\n    int s = inb(base + 7);\n    if (s == 0 || s == 0xFF) { print_at(20, row, \"nothing here\", 0x08); row++; return; }\n    if (wait_ready(base) == 0xFF) { print_at(20, row, \"timeout\", 0x0C); row++; return; }\n\n    int mid = inb(base + 4), high = inb(base + 5);\n    if (mid == 0x14 && high == 0xEB) { print_at(20, row, \"ATAPI (CD/DVD drive)\", 0x0B); row++; return; }\n    if (mid == 0x3C && high == 0xC3) { print_at(20, row, \"SATA device (not handled)\", 0x0E); row++; return; }\n    if (mid != 0 || high != 0)       { print_at(20, row, \"unknown device type\", 0x0C); row++; return; }\n    if (!wait_drq(base))             { print_at(20, row, \"IDENTIFY failed\", 0x0C); row++; return; }\n\n    for (int i = 0; i < 256; i++) ident[i] = inw(base);\n\n    // model string: words 27..46, each word has its two characters swapped\n    char model[41];\n    for (int i = 0; i < 20; i++) {\n        model[i * 2]     = (char)(ident[27 + i] >> 8);\n        model[i * 2 + 1] = (char)(ident[27 + i] & 0xFF);\n    }\n    model[40] = 0;\n    for (int i = 39; i > 0 && model[i] == ' '; i--) model[i] = 0;\n    print_at(20, row, model, 0x0A);\n    row++;\n\n    unsigned int sectors = ((unsigned int)ident[61] << 16) | ident[60];\n    print_at(4, row, \"size (MB):\", 0x07);\n    unsigned int mb = sectors / 2048;\n    char buf[12]; int n = 0;\n    if (mb == 0) buf[n++] = '0';\n    while (mb > 0) { buf[n++] = '0' + mb % 10; mb /= 10; }\n    for (int i = 0; i < n; i++) put(15 + i, row, buf[n - 1 - i], 0x0B);\n    row++;\n\n    // read sector 0 (LBA28)\n    outb(base + 6, 0xE0 | (drive << 4));\n    io_delay(base);\n    outb(base + 2, 1);\n    outb(base + 3, 0); outb(base + 4, 0); outb(base + 5, 0);\n    outb(base + 7, 0x20);               // READ SECTORS\n    if (!wait_drq(base)) { print_at(4, row, \"READ failed\", 0x0C); row++; return; }\n    for (int i = 0; i < 256; i++) sector[i] = inw(base);\n\n    print_at(4, row, \"sector 0:\", 0x07);\n    for (int i = 0; i < 12; i++) print_hex_byte(15 + i * 3, row, ((unsigned char *)sector)[i], 0x0E);\n    row++;\n    int sig_ok = (((unsigned char *)sector)[510] == 0x55) && (((unsigned char *)sector)[511] == 0xAA);\n    print_at(4, row, sig_ok ? \"boot signature 55AA found\" : \"no boot signature (blank or data disk)\", 0x07);\n    row++;\n    print_at(4, row, \"DISK READ OK\", 0x0A);\n    row++;\n    (void)color;\n}\n\nvoid kmain(void) {\n    clear();\n    print_at(2, 0, \"KernelForge disk test (ATA PIO)\", 0x0F);\n    check_slot(0x1F0, 0, \"primary master:\");\n    check_slot(0x1F0, 1, \"primary slave:\");\n    check_slot(0x170, 0, \"secondary master:\");\n    check_slot(0x170, 1, \"secondary slave:\");\n    row++;\n    print_at(2, row, \"done\", 0x07);\n    for (;;) __asm__ volatile (\"hlt\");\n}\n"},
+  diskwrite: {"main.c": "// DISK WRITE TEST (tiny): writes a pattern to sector 100, reads it back, then \"deletes\"\n// it by overwriting with zeros and checks again. Primary master only.\n// SAFE BY DESIGN: it only touches sector 100, and refuses to run if that sector isn't blank.\n// Use a throwaway disk:  qemu-img create -f raw disk.img 16M\n//                        qemu-system-i386 -cdrom myos.iso -hda disk.img\n\n#define BASE 0x1F0\n#define LBA  100\n\nstatic volatile unsigned short *vga = (volatile unsigned short *)0xB8000;\nstatic int row = 1;\nstatic unsigned short buf[256];\n\nstatic void say(const char *s, int color) {\n    for (int i = 0; s[i]; i++) vga[row * 80 + 2 + i] = (unsigned short)((color << 8) | (unsigned char)s[i]);\n    row++;\n}\n\nstatic int wait_drq(void) {\n    for (int i = 0; i < 1000000; i++) {\n        int s = inb(BASE + 7);\n        if (s & 0x21) return 0;                       // error or fault\n        if (!(s & 0x80) && (s & 0x08)) return 1;      // ready for data\n    }\n    return 0;\n}\n\nstatic void setup(int cmd) {\n    outb(BASE + 6, 0xE0);\n    outb(BASE + 2, 1);\n    outb(BASE + 3, LBA & 0xFF); outb(BASE + 4, (LBA >> 8) & 0xFF); outb(BASE + 5, (LBA >> 16) & 0xFF);\n    outb(BASE + 7, cmd);\n}\n\nstatic int read_sector(void) {\n    setup(0x20);\n    if (!wait_drq()) return 0;\n    for (int i = 0; i < 256; i++) buf[i] = inw(BASE);\n    return 1;\n}\n\nstatic int write_sector(void) {\n    setup(0x30);\n    if (!wait_drq()) return 0;\n    for (int i = 0; i < 256; i++) outw(BASE, buf[i]);\n    outb(BASE + 7, 0xE7);                             // flush the drive's write cache\n    for (int i = 0; i < 1000000; i++) if (!(inb(BASE + 7) & 0x80)) return 1;\n    return 0;\n}\n\nstatic int all_equal(int v) {\n    for (int i = 0; i < 256; i++) if (buf[i] != v) return 0;\n    return 1;\n}\n\nvoid kmain(void) {\n    for (int i = 0; i < 80 * 25; i++) vga[i] = 0x0720;\n    say(\"KernelForge disk WRITE test (sector 100)\", 0x0F);\n\n    if (!read_sector())   { say(\"FAIL: cannot read primary master (attach a disk with -hda)\", 0x0C); goto done; }\n    if (!all_equal(0))    { say(\"STOP: sector 100 is not blank, refusing to overwrite\", 0x0E); goto done; }\n    say(\"1. sector 100 is blank: ok\", 0x0A);\n\n    for (int i = 0; i < 256; i++) buf[i] = 0xA500 + i;      // test pattern\n    if (!write_sector())  { say(\"FAIL: write\", 0x0C); goto done; }\n    say(\"2. wrote pattern: ok\", 0x0A);\n\n    for (int i = 0; i < 256; i++) buf[i] = 0;               // clear RAM copy so we know it's a real re-read\n    if (!read_sector())   { say(\"FAIL: read back\", 0x0C); goto done; }\n    int ok = 1;\n    for (int i = 0; i < 256; i++) if (buf[i] != 0xA500 + i) ok = 0;\n    say(ok ? \"3. read back matches: ok\" : \"FAIL: read back does not match\", ok ? 0x0A : 0x0C);\n    if (!ok) goto done;\n\n    for (int i = 0; i < 256; i++) buf[i] = 0;               // \"delete\" = overwrite with zeros\n    if (!write_sector())  { say(\"FAIL: delete (write zeros)\", 0x0C); goto done; }\n    for (int i = 0; i < 256; i++) buf[i] = 0xFFFF;\n    if (!read_sector())   { say(\"FAIL: read after delete\", 0x0C); goto done; }\n    if (all_equal(0))     say(\"4. deleted, sector is blank again: ok\", 0x0A);\n    else                  { say(\"FAIL: sector not blank after delete\", 0x0C); goto done; }\n\n    say(\"WRITE TEST OK\", 0x0A);\ndone:\n    for (;;) __asm__ volatile (\"hlt\");\n}\n"},
+  interrupts: {"main.c": "// INTERRUPTS: IDT + PIC remap + timer (IRQ0) and keyboard (IRQ1) handlers.\n// Shows a tick counter that increases by itself, and the last key scancode in hex.\n// Handlers are real interrupt handlers: declare them with __attribute__((interrupt)), no parameters.\n\nstatic volatile unsigned short *vga = (volatile unsigned short *)0xB8000;\nstatic volatile unsigned int ticks = 0;\nstatic volatile unsigned int last_key = 0;\n\nstatic unsigned int idt[512];          // 256 gates x 8 bytes\nstatic unsigned short idtr[3];         // limit (16 bits) + base (32 bits)\n\nvoid timer_irq(void) __attribute__((interrupt));\nvoid keyboard_irq(void) __attribute__((interrupt));\n\nvoid timer_irq(void) {\n    ticks = ticks + 1;\n    outb(0x20, 0x20);                  // tell the PIC we are done (EOI)\n}\n\nvoid keyboard_irq(void) {\n    last_key = inb(0x60);              // must read the port or no more keys arrive\n    outb(0x20, 0x20);\n}\n\nstatic void set_gate(int n, unsigned int handler) {\n    idt[n * 2]     = (handler & 0xFFFF) | (__cs() << 16);   // offset low + code selector\n    idt[n * 2 + 1] = (handler & 0xFFFF0000) | 0x8E00;       // present, 32-bit interrupt gate\n}\n\nstatic void print_str(int col, int row, const char *s, int color) {\n    for (int i = 0; s[i]; i++) vga[row * 80 + col + i] = (unsigned short)((color << 8) | (unsigned char)s[i]);\n}\nstatic void print_num(int col, int row, unsigned int v, int base, int color) {\n    char buf[12]; int n = 0;\n    if (v == 0) buf[n++] = '0';\n    while (v > 0) { int d = v % base; buf[n++] = d < 10 ? '0' + d : 'A' + d - 10; v /= base; }\n    for (int i = 0; i < 10; i++) vga[row * 80 + col + i] = 0x0720;\n    for (int i = 0; i < n; i++) vga[row * 80 + col + i] = (unsigned short)((color << 8) | (unsigned char)buf[n - 1 - i]);\n}\n\nvoid kmain(void) {\n    for (int i = 0; i < 80 * 25; i++) vga[i] = 0x0720;\n    print_str(2, 1, \"KernelForge interrupt test\", 0x0F);\n\n    set_gate(32, (unsigned int)timer_irq);       // IRQ0 -> vector 32 after the remap\n    set_gate(33, (unsigned int)keyboard_irq);    // IRQ1 -> vector 33\n    idtr[0] = sizeof(idt) - 1;\n    idtr[1] = (unsigned int)idt & 0xFFFF;\n    idtr[2] = (unsigned int)idt >> 16;\n    __lidt(idtr);\n\n    // remap the PIC so IRQs 0-15 use vectors 32-47 (the CPU uses 0-31 for exceptions)\n    outb(0x20, 0x11); outb(0xA0, 0x11);\n    outb(0x21, 0x20); outb(0xA1, 0x28);\n    outb(0x21, 0x04); outb(0xA1, 0x02);\n    outb(0x21, 0x01); outb(0xA1, 0x01);\n    outb(0x21, 0xFC); outb(0xA1, 0xFF);          // enable only IRQ0 (timer) and IRQ1 (keyboard)\n\n    outb(0x43, 0x36); outb(0x40, 11931 & 0xFF); outb(0x40, 11931 >> 8);   // timer at about 100 Hz\n\n    __asm__ volatile (\"sti\");\n\n    print_str(2, 3, \"ticks:\", 0x07);\n    print_str(2, 4, \"last key (scancode, hex):\", 0x07);\n    print_str(2, 6, \"Type on the keyboard. If ticks count up, interrupts work.\", 0x08);\n    for (;;) {\n        print_num(9, 3, ticks, 10, 0x0B);\n        print_num(28, 4, last_key, 16, 0x0E);\n        __asm__ volatile (\"hlt\");\n    }\n}\n"}
+};
+document.getElementById("example-select").onchange = e => {
+  const key = e.target.value; if (!key || !EXAMPLES[key]) return;
+  for (const k of Object.keys(projectFiles)) delete projectFiles[k];
+  Object.assign(projectFiles, EXAMPLES[key]); currentFile = "main.c";
+  refreshFileSelect(); cm.setValue(projectFiles[currentFile]); e.target.value = "";
+  log("Loaded example: " + key, "ok");
+};
+try {
+  const hash = location.hash.match(/(?:^#|&)project=([^&]+)/);
+  if (hash) loadProjectObject(JSON.parse(decodeURIComponent(escape(atob(hash[1])))));
+  else {
+    const saved = localStorage.getItem("kernelforge-project-v1");
+    if (saved) loadProjectObject(JSON.parse(saved));
+  }
+} catch (e) { log("Could not restore project: " + e.message, "warn"); }
+refreshFileSelect();
+
 
 const logEl = document.getElementById("log");
 const log = (m, c) => { const s = document.createElement("span"); if (c) s.className = c; s.textContent = m + "\n"; logEl.appendChild(s); logEl.scrollTop = logEl.scrollHeight; };
@@ -1249,9 +1415,9 @@ cm.on("change", (_, ch) => {
   if (uploadedElf && ch.origin !== "setValue") useEditor("You edited the code, so the next build uses the editor again, not " + uploadedName + ".");
 });
 
-/* ---------- compiler step (compiler.js defines window.compilerPlugin) ---------- */
+/* ---------- compiler step (the built-in compiler defines window.compilerPlugin) ---------- */
 async function compileC(src) {
-  if (!window.compilerPlugin) throw new Error("compiler.js did not load. Keep it in the same folder as index.html, or use 'Use my own kernel.elf instead'.");
+  if (!window.compilerPlugin) throw new Error("The built-in compiler is unavailable. Reload KernelForge or upload a kernel.elf.");
   return await window.compilerPlugin(src);
 }
 
@@ -1346,6 +1512,61 @@ function buildISO(files, bootPath, label) {
   return out;
 }
 
+
+/* ---------- optional v86 browser emulator ---------- */
+async function bootInBrowser(isoBlob) {
+  const wrap = document.getElementById("emulator-wrap");
+  const screen = document.getElementById("emulator-screen");
+  wrap.hidden = false; screen.innerHTML = "";
+  // Prefer files you host yourself in a v86/ folder (libv86.js, v86.wasm, seabios.bin, vgabios.bin).
+  // If they are not there, fall back to copy.sh.
+  let local = false;
+  try { local = (await fetch("v86/libv86.js", {method: "HEAD"})).ok; } catch (e) {}
+  const V = local
+    ? {js: "v86/libv86.js", wasm: "v86/v86.wasm", bios: "v86/seabios.bin", vga: "v86/vgabios.bin"}
+    : {js: "https://copy.sh/v86/build/libv86.js", wasm: "https://copy.sh/v86/build/v86.wasm", bios: "https://copy.sh/v86/bios/seabios.bin", vga: "https://copy.sh/v86/bios/vgabios.bin"};
+  log(local ? "v86: using your local v86/ files." : "v86: v86/ folder not found, loading from copy.sh.", local ? "ok" : "warn");
+  if (!window.V86Starter) {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = V.js;
+      script.onload = resolve; script.onerror = () => reject(new Error("Could not load v86 from " + V.js));
+      document.head.appendChild(script);
+    });
+  }
+  if (!window.V86Starter) throw new Error("v86 did not initialize");
+  const isoUrl = URL.createObjectURL(isoBlob);
+  const biosUrl = V.bios;
+  const vgaUrl = V.vga;
+  emulator = new V86Starter({
+    wasm_path: V.wasm,
+    memory_size: 128 * 1024 * 1024,
+    vga_memory_size: 8 * 1024 * 1024,
+    screen_container: screen,
+    bios: {url:biosUrl}, vga_bios: {url:vgaUrl},
+    cdrom: {url:isoUrl}, autostart: true
+  });
+  emulator.add_listener("emulator-ready", () => log("v86 emulator ready.", "ok"));
+  emulator.add_listener("emulator-started", () => log("Browser VM started.", "ok"));
+  wrap.scrollIntoView({behavior:"smooth",block:"nearest"});
+}
+document.getElementById("stop-emulator").onclick = () => {
+  if (emulator && emulator.stop) emulator.stop();
+  emulator = null; document.getElementById("emulator-screen").innerHTML = "";
+  document.getElementById("emulator-wrap").hidden = true;
+  log("Browser emulator stopped.", "warn");
+};
+bootButton.onclick = async () => {
+  if (!lastIsoUrl) return;
+  bootButton.disabled = true;
+  try {
+    const blob = await (await fetch(lastIsoUrl)).blob();
+    await bootInBrowser(blob);
+  } catch (e) { log("Browser boot failed: " + e.message, "bad"); }
+  bootButton.disabled = false;
+};
+
+
 /* ---------- Build flow ---------- */
 const LIMINE_CONF = `timeout: 0
 
@@ -1382,8 +1603,10 @@ btn.onclick = async () => {
     if (uploadedElf) { log("Using uploaded " + uploadedName); kernel = uploadedElf; }
     else {
       log("Compiling C...");
-      try { kernel = await compileC(cm.getValue()); } catch (err) { showErr(err.message); throw err; }
-      log("Compiled: " + kernel.length + " bytes", "ok");
+      syncCurrentFile();
+      const combinedSource = expandProjectIncludes(currentFile);
+      try { kernel = await compileC(combinedSource); } catch (err) { showErr(err.message); throw err; }
+      log("Compiled project: " + kernel.length + " bytes", "ok");
     }
     log("Loading bootloader...");
     const bios = await getLimine("limine-bios-cd.bin"), sys = await getLimine("limine-bios.sys");
@@ -1396,6 +1619,13 @@ btn.onclick = async () => {
     }, "boot/limine/limine-bios-cd.bin", "MYOS");
     if (dl.href) URL.revokeObjectURL(dl.href);
     dl.href = URL.createObjectURL(new Blob([iso], { type: "application/x-iso9660-image" }));
+    if (lastIsoUrl) URL.revokeObjectURL(lastIsoUrl);
+    lastIsoUrl = dl.href;
+    lastKernel = new Uint8Array(kernel);
+    if (elfDownload.href) URL.revokeObjectURL(elfDownload.href);
+    elfDownload.href = URL.createObjectURL(new Blob([kernel], {type:"application/octet-stream"}));
+    elfDownload.style.display = "block";
+    bootButton.disabled = false;
     dl.style.display = "block";
     log("Done: " + (iso.length / 1048576).toFixed(2) + " MB. Download it below and boot it in a VM.", "ok");
   } catch (err) { log(err.message, "bad"); }
